@@ -5,11 +5,17 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
+import android.os.Process
+import android.os.SystemClock
+import android.util.Log
 import androidx.preference.PreferenceManager
 
 class PrefsProvider : ContentProvider() {
 
-    override fun onCreate(): Boolean = true
+    override fun onCreate(): Boolean {
+        Log.i("WAE-Prefs", "provider onCreate pid=${Process.myPid()} uptime=${SystemClock.elapsedRealtime()}ms")
+        return true
+    }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         if (method != METHOD_GET_ALL) return null

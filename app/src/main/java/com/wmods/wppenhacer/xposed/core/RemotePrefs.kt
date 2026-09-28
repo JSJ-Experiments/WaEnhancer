@@ -3,12 +3,19 @@ package com.wmods.wppenhacer.xposed.core
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
+import androidx.core.net.toUri
+import com.highcapable.yukihookapi.hook.xposed.preference.YukiHookPreferences
 import com.wmods.wppenhacer.BuildConfig
 import com.wmods.wppenhacer.provider.PrefsProvider
 import com.wmods.wppenhacer.xposed.utils.YukiLog
-import androidx.core.net.toUri
-import com.highcapable.yukihookapi.hook.xposed.preference.YukiHookPreferences
+import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executors
 
 class RemotePrefs(
     context: Context,
@@ -16,31 +23,70 @@ class RemotePrefs(
 ) : SharedPreferences {
 
     private val resolver = context.contentResolver
-
-    private val lock = Any()
-    private var generation = 0
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val listeners = CopyOnWriteArraySet<SharedPreferences.OnSharedPreferenceChangeListener>()
+    private val refreshExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "WAE-PreferenceRefresh").apply { isDaemon = true }
+    }
+    private val refreshLock = Any()
+    private var lastRefreshStart = SystemClock.elapsedRealtime()
+    private var refreshRunning = false
+    private var refreshPending = false
 
     @Volatile
-    private var snapshot: Map<String, Any?>? = null
+    private var snapshot: Map<String, Any?> = emptyMap()
 
-    fun invalidate() {
-        synchronized(lock) {
-            generation++
-            snapshot = null
+    init {
+        val initial = readSnapshot("initial")
+        if (initial == null) refreshAsync(force = true) else snapshot = initial
+    }
+
+    // Keep serving the last good snapshot while reloading, so getters never run IPC on resume.
+    fun invalidate() = refreshAsync(force = true)
+
+    fun refreshAsync(force: Boolean = false) {
+        synchronized(refreshLock) {
+            if (!force && SystemClock.elapsedRealtime() - lastRefreshStart < REFRESH_INTERVAL_MS) return
+            refreshPending = true
+            if (refreshRunning) return
+            refreshRunning = true
+        }
+        refreshExecutor.execute {
+            while (true) {
+                synchronized(refreshLock) {
+                    if (!refreshPending) {
+                        refreshRunning = false
+                        return@execute
+                    }
+                    refreshPending = false
+                    lastRefreshStart = SystemClock.elapsedRealtime()
+                }
+                val updated = readSnapshot("background") ?: continue
+                val previous = snapshot
+                snapshot = updated
+                if (listeners.isNotEmpty()) {
+                    val changedKeys = (previous.keys + updated.keys).filter { previous[it] != updated[it] }
+                    if (changedKeys.isNotEmpty()) mainHandler.post {
+                        for (key in changedKeys) {
+                            for (listener in listeners) listener.onSharedPreferenceChanged(this, key)
+                        }
+                    }
+                }
+            }
         }
     }
 
-    private fun data(): Map<String, Any?> {
-        snapshot?.let { return it }
-        val gen = synchronized(lock) { generation }
-        val loaded = load() ?: return emptyMap()
-        synchronized(lock) {
-            if (gen == generation) snapshot = loaded
-        }
-        return loaded
+    private fun readSnapshot(phase: String): Map<String, Any?>? {
+        val start = SystemClock.elapsedRealtime()
+        Log.i(TAG, "$phase snapshot start pid=${Process.myPid()}")
+        val values = loadRemote() ?: loadProvider()
+        val elapsed = SystemClock.elapsedRealtime() - start
+        if (values == null) Log.w(TAG, "$phase snapshot failed after ${elapsed}ms")
+        else Log.i(TAG, "$phase snapshot complete in ${elapsed}ms; entries=${values.size}")
+        return values
     }
 
-    private fun load(): Map<String, Any?>? = loadRemote() ?: loadProvider()
+    private fun data(): Map<String, Any?> = snapshot
 
     // libxposed remote store, filled by RemotePreferencesSync; empty until the module app syncs.
     private fun loadRemote(): Map<String, Any?>? = runCatching { remote?.all() }
@@ -94,14 +140,18 @@ class RemotePrefs(
     override fun registerOnSharedPreferenceChangeListener(
         listener: SharedPreferences.OnSharedPreferenceChangeListener
     ) {
+        listeners.add(listener)
     }
 
     override fun unregisterOnSharedPreferenceChangeListener(
         listener: SharedPreferences.OnSharedPreferenceChangeListener
     ) {
+        listeners.remove(listener)
     }
 
     companion object {
+        private const val TAG = "WAE-Prefs"
+        private const val REFRESH_INTERVAL_MS = 60_000L
         private val URI: Uri = "content://${BuildConfig.APPLICATION_ID}.preferences".toUri()
 
         @Volatile

@@ -192,6 +192,9 @@ object FeatureLoader : YukiBaseHooker() {
 
         WppCore.addListenerActivity { activity, type ->
             if (type != WppCore.ActivityChangeState.ChangeType.RESUMED) return@addListenerActivity
+            if (activity.javaClass.simpleName == HOME_ACTIVITY) {
+                (pref as? RemotePrefs)?.refreshAsync()
+            }
             PluginLoadingNotifier.dismissLeftover()
             askRestartIfNeeded(activity)
             if (App.isOriginalPackage && pref.getBoolean("update_check", true)) {
