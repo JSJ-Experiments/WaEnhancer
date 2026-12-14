@@ -5,7 +5,8 @@ on:
 
 jobs:
   release:
-    permissions: write-all
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.vars.outputs.tag }}
@@ -37,23 +38,14 @@ jobs:
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "tag=$VERSION-$SHA8" >> $GITHUB_OUTPUT
 
-      - name: Write key
-        env:
-          KEY_STORE: ${{ secrets.KEY_STORE }}
-        run: |
-          if [ ! -z "$KEY_STORE" ]; then
-          echo androidStorePassword='${{ secrets.KEY_STORE_PASSWORD }}' >> gradle.properties
-          echo androidKeyAlias='${{ secrets.ALIAS }}' >> gradle.properties
-          echo androidKeyPassword='${{ secrets.KEY_PASSWORD }}' >> gradle.properties
-          echo androidStoreFile='key.jks' >> gradle.properties
-          echo "$KEY_STORE" | base64 --decode > key.jks
-          fi
-
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
       - name: Build all variants
-        run: ./gradlew assembleWhatsappRelease assembleBusinessRelease
+        uses: ./.github/actions/signed-gradle
+        with:
+          keystore: ${{ secrets.KEY_STORE }}
+          store-password: ${{ secrets.KEY_STORE_PASSWORD }}
+          key-alias: ${{ secrets.ALIAS }}
+          key-password: ${{ secrets.KEY_PASSWORD }}
+          tasks: :app:assembleWhatsappRelease :app:assembleBusinessRelease
 
       - name: Upload to GitHub release
         uses: softprops/action-gh-release@v3
@@ -65,6 +57,7 @@ jobs:
             app/build/outputs/apk/whatsapp/release/WaEnhancer*.apk
             app/build/outputs/apk/business/release/WaEnhancer-Business*.apk
           tag_name: ${{ steps.vars.outputs.tag }}
+          fail_on_unmatched_files: true
 
       - name: Upload Proguard mappings
         uses: actions/upload-artifact@v7
@@ -97,6 +90,7 @@ jobs:
             Release: https://github.com/${{ github.repository }}/releases/tag/${{ steps.vars.outputs.tag }}
 
   lsposed:
+    if: github.repository != 'JSJ-Experiments/WaEnhancer'
     needs: release
     uses: ./.github/workflows/lsposed.yml
     with:

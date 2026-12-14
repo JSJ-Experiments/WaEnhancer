@@ -15,17 +15,23 @@ jobs:
         with:
           submodules: recursive
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5.6.0
         with:
           distribution: temurin
           java-version: '21'
           cache: gradle
 
       - name: Build WhatsApp APK
-        run: ./gradlew :app:assembleWhatsappDebug --no-daemon --console=plain
+        uses: ./.github/actions/signed-gradle
+        with:
+          keystore: ${{ secrets.KEY_STORE }}
+          store-password: ${{ secrets.KEY_STORE_PASSWORD }}
+          key-alias: ${{ secrets.ALIAS }}
+          key-password: ${{ secrets.KEY_PASSWORD }}
+          tasks: :app:assembleWhatsappDebug
 
       - uses: actions/upload-artifact@v4
         with:
-          name: waenhancer-freeze-debug-temporary-signature
+          name: waenhancer-freeze-signed
           path: app/build/outputs/apk/whatsapp/debug/*.apk
           if-no-files-found: error

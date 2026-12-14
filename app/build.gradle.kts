@@ -1,7 +1,11 @@
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.util.HexFormat
 import java.util.Locale
+import java.util.Properties
 import kotlin.time.Duration.Companion.milliseconds
 
 plugins {
@@ -13,6 +17,47 @@ val gitHash: String = providers.exec {
     commandLine("git", "rev-parse", "HEAD")
     isIgnoreExitValue = true
 }.standardOutput.asText.map { it.trim().uppercase(Locale.getDefault()).substring(0,8) }.getOrElse("UNKNOWN")
+
+val signingPropertiesPath = providers.environmentVariable("WAENHANCER_SIGNING_PROPERTIES").orNull
+val configHome = providers.environmentVariable("XDG_CONFIG_HOME").orNull
+    ?.takeIf { it.isNotBlank() } ?: "${System.getProperty("user.home")}/.config"
+val signingPropertiesFile = rootProject.file(signingPropertiesPath ?: "$configHome/waenhancer/signing.properties")
+val signingProperties = Properties().apply {
+    if (signingPropertiesFile.isFile) signingPropertiesFile.inputStream().use { load(it) }
+}
+fun signingProperty(name: String): String? =
+    providers.gradleProperty(name).orNull?.takeIf { it.isNotBlank() }
+        ?: signingProperties.getProperty(name)?.takeIf { it.isNotBlank() }
+
+val persistentStoreFile = signingProperty("androidStoreFile")?.let { rootProject.file(it) }
+val persistentStorePassword = signingProperty("androidStorePassword")
+val persistentKeyAlias = signingProperty("androidKeyAlias")
+val persistentKeyPassword = signingProperty("androidKeyPassword")
+// This is public certificate metadata, not key material. Don't change it for routine updates.
+val expectedSignerSha256 = "de0de897d6c739175237c1a66c3d2f540a56db993da251f9771e5789c91f38bc"
+
+val verifyPersistentSigningKey = tasks.register("verifyPersistentSigningKey") {
+    group = "verification"
+    description = "Check that Android packages use the persistent JSJ WaEnhancer signing key."
+    doLast {
+        val store = persistentStoreFile
+        val storePassword = persistentStorePassword
+        val alias = persistentKeyAlias
+        if (store == null || !store.isFile || storePassword == null || alias == null || persistentKeyPassword == null) {
+            throw GradleException("WaEnhancer signing is not configured. See docs/SIGNING.md; no debug-key fallback is allowed.")
+        }
+        val certificate = try {
+            val keyStore = KeyStore.getInstance(store, storePassword.toCharArray())
+            if (keyStore.isKeyEntry(alias)) keyStore.getCertificate(alias) else null
+        } catch (error: Exception) {
+            throw GradleException("Could not open the WaEnhancer signing key. Verify the keystore and its credentials.", error)
+        } ?: throw GradleException("The configured WaEnhancer signing alias has no private-key entry.")
+        val actual = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(certificate.encoded))
+        if (actual != expectedSignerSha256) {
+            throw GradleException("Wrong WaEnhancer signing certificate: $actual. Expected $expectedSignerSha256. Refusing to build an incompatible update.")
+        }
+    }
+}
 
 android {
     namespace = "com.wmods.wppenhacer"
@@ -47,13 +92,10 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         signingConfigs.create("config") {
-            val androidStoreFile = project.findProperty("androidStoreFile") as String?
-            if (!androidStoreFile.isNullOrEmpty()) {
-                storeFile = rootProject.file(androidStoreFile)
-                storePassword = project.property("androidStorePassword") as String
-                keyAlias = project.property("androidKeyAlias") as String
-                keyPassword = project.property("androidKeyPassword") as String
-            }
+            storeFile = persistentStoreFile
+            storePassword = persistentStorePassword
+            keyAlias = persistentKeyAlias
+            keyPassword = persistentKeyPassword
         }
 
         ndk {
@@ -98,8 +140,7 @@ android {
             isMinifyEnabled = project.hasProperty("minify") && project.findProperty("minify").toString().toBoolean()
             //noinspection NotShrinkingResources
             isShrinkResources = false
-            signingConfig =
-                if (signingConfigs["config"].storeFile != null) signingConfigs["config"] else signingConfigs["debug"]
+            signingConfig = signingConfigs["config"]
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -109,8 +150,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig =
-                if (signingConfigs["config"].storeFile != null) signingConfigs["config"] else signingConfigs["debug"]
+            signingConfig = signingConfigs["config"]
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -152,11 +192,16 @@ androidComponents {
             output.outputFileName.set(output.versionName.map { "$appName-$it.apk" })
         }
 
-        // Hotfix: YukiHookAPI's KSP generates META-INF/xposed/*, so the java resource
-        // merge task must run after it or the entrypoint is missing.
         val cap = variant.name.replaceFirstChar { c ->
             if (c.isLowerCase()) c.titlecase(Locale.getDefault()) else c.toString()
         }
+        val signingTasks = setOf("package${cap}", "assemble${cap}", "bundle${cap}", "sign${cap}Bundle")
+        tasks.matching { it.name in signingTasks }.configureEach {
+            dependsOn(verifyPersistentSigningKey)
+        }
+
+        // Hotfix: YukiHookAPI's KSP generates META-INF/xposed/*, so the java resource
+        // merge task must run after it or the entrypoint is missing.
         val kspTask = "ksp${cap}Kotlin"
         tasks.matching { it.name == "merge${cap}JavaResource" }.configureEach {
             dependsOn(kspTask)

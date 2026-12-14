@@ -5,7 +5,8 @@ on:
 
 jobs:
   build:
-    permissions: write-all
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -24,29 +25,21 @@ jobs:
             gradle/libs.versions.toml
             **/gradle.properties
 
-      - name: Write key
-        env:
-          KEY_STORE: ${{ secrets.KEY_STORE }}
-        run: |
-          if [ ! -z "$KEY_STORE" ]; then
-          echo androidStorePassword='${{ secrets.KEY_STORE_PASSWORD }}' >> gradle.properties
-          echo androidKeyAlias='${{ secrets.ALIAS }}' >> gradle.properties
-          echo androidKeyPassword='${{ secrets.KEY_PASSWORD }}' >> gradle.properties
-          echo androidStoreFile='key.jks' >> gradle.properties
-          echo "$KEY_STORE" | base64 --decode > key.jks
-          fi
-
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
       - name: Build WhatsApp Release
-        run: ./gradlew assembleWhatsappRelease
+        uses: ./.github/actions/signed-gradle
+        with:
+          keystore: ${{ secrets.KEY_STORE }}
+          store-password: ${{ secrets.KEY_STORE_PASSWORD }}
+          key-alias: ${{ secrets.ALIAS }}
+          key-password: ${{ secrets.KEY_PASSWORD }}
+          tasks: :app:assembleWhatsappRelease
 
       - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
           name: WaEnhancer
           path: app/build/outputs/apk/whatsapp/release/WaEnhancer*.apk
+          if-no-files-found: error
 
       - name: Upload Proguard mapping
         uses: actions/upload-artifact@v7

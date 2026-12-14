@@ -1,0 +1,42 @@
+name: Build with the persistent WaEnhancer signing key
+description: Use the repository signing secrets for this Gradle invocation and remove the temporary keystore.
+inputs:
+  keystore:
+    description: Base64-encoded Android keystore
+    required: true
+  store-password:
+    description: Android keystore password
+    required: true
+  key-alias:
+    description: Android key alias
+    required: true
+  key-password:
+    description: Android key password
+    required: true
+  tasks:
+    description: Space-separated Gradle tasks
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        WAE_KEYSTORE: ${{ inputs.keystore }}
+        ORG_GRADLE_PROJECT_androidStorePassword: ${{ inputs.store-password }}
+        ORG_GRADLE_PROJECT_androidKeyAlias: ${{ inputs.key-alias }}
+        ORG_GRADLE_PROJECT_androidKeyPassword: ${{ inputs.key-password }}
+        WAE_GRADLE_TASKS: ${{ inputs.tasks }}
+      run: |
+        set -euo pipefail
+        if [[ -z "$WAE_KEYSTORE" || -z "$ORG_GRADLE_PROJECT_androidStorePassword" ||
+              -z "$ORG_GRADLE_PROJECT_androidKeyAlias" || -z "$ORG_GRADLE_PROJECT_androidKeyPassword" ]]; then
+          echo '::error::Missing WaEnhancer signing secrets. Refusing to build an APK with a temporary key.'
+          exit 1
+        fi
+        keystore=$(mktemp "$RUNNER_TEMP/waenhancer.XXXXXXXX.jks")
+        trap 'rm -f "$keystore"' EXIT
+        printf '%s' "$WAE_KEYSTORE" | base64 --decode > "$keystore"
+        unset WAE_KEYSTORE
+        export ORG_GRADLE_PROJECT_androidStoreFile="$keystore"
+        read -r -a gradle_tasks <<< "$WAE_GRADLE_TASKS"
+        bash ./gradlew "${gradle_tasks[@]}" --no-daemon --console=plain
